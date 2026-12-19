@@ -487,7 +487,6 @@ public class BlockPhysicsUtils {
 			}
 			depth = 0.0;
 		}
-
 		return new CollisionResult(entryTime, normal, depth);
 	}
 

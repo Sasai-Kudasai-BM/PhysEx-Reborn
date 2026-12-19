@@ -31,12 +31,14 @@ import net.minecraft.world.level.storage.ValueOutput;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 import net.minecraft.world.phys.shapes.VoxelShape;
+import net.skds.lib2.mat.FastMath;
 import net.skds.lib2.shapes.FastAABBTree;
 import net.skds.physex.PhysEx;
 import net.skds.physex.PhysExBootConfig;
 import net.skds.physex.blockphysics.BlockPhysicsData;
 import net.skds.physex.blockphysics.BlockPhysicsManager;
 import net.skds.physex.blockphysics.BlockPhysicsUtils;
+import net.skds.physex.blockphysics.collision.BPCollisionNode;
 import org.jspecify.annotations.Nullable;
 
 import java.util.Objects;
@@ -67,27 +69,21 @@ public class BPFallingBlock extends Entity implements BlockPhysicsUtils.WorldCol
 	public double lastX, lastY, lastZ;
 	public double currentX, currentY, currentZ;
 
-	private double mass;
+	@Getter
+	private double mass = 1000;
 	private double effectiveMass;
 	@Getter
 	private Vec3 relV = Vec3.ZERO;
 	@Getter
-	private int treeNode = FastAABBTree.NULL;
-	@Getter
 	private AABB broadAABB;
-	@Getter
-	private Vec3 travelLimit = Vec3.ZERO;
-	@Getter
-	private BlockPhysicsUtils.CollisionResult nearestCollision;
-	private BPFallingBlock collisionEntity;
 
-	private Vec3 collisionImpulse = Vec3.ZERO;
-	//private double lastTravel = 1;
+	public final BPCollisionNode node;
 
 	private final BlockPos.MutableBlockPos cursor1 = new BlockPos.MutableBlockPos();
 
 	public BPFallingBlock(EntityType<?> entityType, Level level) {
 		super(entityType, level);
+		this.node = level.isClientSide() ? null : new BPCollisionNode(this);
 	}
 
 	public BPFallingBlock(Level level, BlockState state, BlockPos pos, BlockPhysicsData physicsData) {
@@ -95,33 +91,11 @@ public class BPFallingBlock extends Entity implements BlockPhysicsUtils.WorldCol
 		Objects.requireNonNull(state);
 		setBlockState(state);
 		setPos(pos.getX() + .5, pos.getY(), pos.getZ() + .5);
+		this.node = new BPCollisionNode(this);
 	}
 
-	public void setCollision(BlockPhysicsUtils.CollisionResult collision, BPFallingBlock entity) {
-		if (this.nearestCollision == null || this.nearestCollision.tHit() > collision.tHit()) {
-			this.nearestCollision = collision;
-			this.collisionEntity = entity;
-		}
-	}
-
-	public void postCollisionTick1() {
-		if (nearestCollision != null) {
-			if (this.collisionEntity != null) {
-
-				//collideBlock(this.nearestCollision, getDeltaMovement(), relV);
-				this.collisionEntity = null;
-			} else {
-				collideBlock(this.nearestCollision, getDeltaMovement(), relV);
-			}
-			this.nearestCollision = null;
-		} else {
-			doMove(this.travelLimit);
-		}
-	}
-
-	public void postCollisionTick2() {
-		addDeltaMovement(this.collisionImpulse);
-		this.collisionImpulse = Vec3.ZERO;
+	public void applyImpulse(Vec3 imp) {
+		addDeltaMovement(imp.scale(1 / getMass()));
 	}
 
 	@Override
@@ -149,13 +123,14 @@ public class BPFallingBlock extends Entity implements BlockPhysicsUtils.WorldCol
 			this.currentZ = getZ();
 		} else {
 			super.tick();
+			if (isRemoved()) return;
 
 			moveTick();
 			//System.out.println("=========");
 
 			BlockPhysicsManager physicsManager = BlockPhysicsManager.get((ServerLevel) level());
-			if (this.treeNode == FastAABBTree.NULL) {
-				this.treeNode = physicsManager.addFallingBlock(this);
+			if (this.node.getIndex() == FastAABBTree.NULL) {
+				physicsManager.addFallingBlock(this);
 			} else {
 				physicsManager.updateFallingBlock(this);
 			}
@@ -164,8 +139,8 @@ public class BPFallingBlock extends Entity implements BlockPhysicsUtils.WorldCol
 
 	@Override
 	public void onRemoval(RemovalReason removalReason) {
-		if (!level().isClientSide() && this.treeNode != FastAABBTree.NULL) {
-			BlockPhysicsManager.get((ServerLevel) level()).removeFallingBlock(this.treeNode);
+		if (!level().isClientSide() && this.node.getIndex() != FastAABBTree.NULL) {
+			BlockPhysicsManager.get((ServerLevel) level()).removeFallingBlock(this);
 		}
 	}
 
@@ -180,57 +155,80 @@ public class BPFallingBlock extends Entity implements BlockPhysicsUtils.WorldCol
 	private void moveTick() {
 		this.applyGravity();
 		//this.lastTravel = 0;
+		node.resetTravel();
+		updateTravelLimit();
+	}
+
+	public void updateTravelLimit() {
 		Vec3 move = this.relV;
-		this.nearestCollision = null;
+		double tt = this.node.getTickTravel();
+		double budget = 1 - tt;
 		var cr = BlockPhysicsUtils.traverseAABB(getX(), getY() + .5, getZ(),
-				move.x, move.y, move.z,
+				move.x * budget, move.y * budget, move.z * budget,
 				.5,
 				this
 		);
-		if (cr == null) {
-			//doMove(move);
-			//this.lastTravel = 1;
-			this.travelLimit = move;
-		} else {
-			this.nearestCollision = cr;
-			this.travelLimit = move.scale(cr.tHit());
+		this.node.setBlockCollision(cr);
+		double limit = budget;
+		if (cr != null) {
+			limit = budget * cr.tHit();
 		}
-
-		this.broadAABB = BlockPhysicsUtils.getBroadAABB(getX(), getY(), getZ(), this.travelLimit);
+		this.broadAABB = BlockPhysicsUtils.getBroadAABB(getX(), getY(), getZ(), this.node.setTravelLimit(move, limit));
 	}
 
-	private void collideBlock(BlockPhysicsUtils.CollisionResult cr, Vec3 v, Vec3 move) {
+	public void collideBlock(BlockPhysicsUtils.CollisionResult cr, Vec3 v, Vec3 move) {
+
+		Direction norm = cr.normal();
+		if (norm == null) {
+			norm = Direction.UP;
+		}
 
 		if (cr.tHit() == 0 && cr.depth() > 0) {
-			Direction norm = Objects.requireNonNullElse(cr.normal(), Direction.UP);
-			doMove(norm.getUnitVec3().scale(-cr.depth()));
-			return;
+			setPos(
+					Math.round(getX()) - .5,
+					Math.round(getY()),
+					Math.round(getZ()) - .5
+			);
+			//return;
 		}
 
-		if (cr.normal() == null || (cr.normal() == Direction.UP && v.lengthSqr() < 0.05 && v.y < 0)) {
-			discard();
-			return;
+		if (norm == Direction.UP && v.lengthSqr() < 0.05 && v.y < 0) {
+			place();
+			if (isRemoved()) return;
 		}
 
-		Vec3 nVec = cr.normal().getUnitVec3();
+		Vec3 nVec = norm.getUnitVec3();
 
 		double vNorm = -nVec.dot(v);
 		double vBounce = vNorm * (getBounce((float) vNorm) + 1);
 		Vec3 tan = v.add(nVec.scale(vNorm));
 		double vTan = tan.length();
 		double vNormFriction = vNorm;
-		if (cr.normal() == Direction.UP && vNorm < 0.1) {
+		if (norm == Direction.UP && vNorm < 0.1) {
 			vNormFriction += getGravity() * 10;
 		}
 		double dvFriction = Math.min(vTan, vNormFriction * getFriction());
 		Vec3 v2 = tan.scale(-dvFriction).add(nVec.scale(vBounce));
-		this.collisionImpulse = this.collisionImpulse.add(v2);
+		addDeltaMovement(v2);
 		if (vNorm > 0.5) {
 			SoundType sound = blockState.getSoundType();
 			level().playSound(null, this, sound.getFallSound(), SoundSource.MASTER, sound.volume * Math.min(2, (float) vNorm), sound.pitch);
 		}
 		doMove(move.scale(cr.tHit()));
 		//this.lastTravel += (1 - this.lastTravel) * cr.tHit();
+	}
+
+	private void place() {
+		BlockPos bp = new BlockPos(
+				FastMath.floor(getX()),
+				FastMath.floor(getY() + .5),
+				FastMath.floor(getZ())
+		);
+		BlockState oldState = level().getBlockState(bp);
+		if (oldState.isAir() && false) {
+			level().setBlockAndUpdate(bp, blockState);
+			discard();
+		}
 	}
 
 	@Override
@@ -268,11 +266,11 @@ public class BPFallingBlock extends Entity implements BlockPhysicsUtils.WorldCol
 		));
 	}
 
-	private float getBounce(float vNorm) {
+	public float getBounce(float vNorm) {
 		return vNorm > 0.01F ? 0.15F : 0;
 	}
 
-	private float getFriction() {
+	public float getFriction() {
 		return 0.8F;
 	}
 

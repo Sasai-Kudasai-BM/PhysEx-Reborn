@@ -9,14 +9,11 @@ import net.minecraft.core.SectionPos;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.util.profiling.Profiler;
 import net.minecraft.util.profiling.ProfilerFiller;
-import net.minecraft.world.phys.AABB;
-import net.minecraft.world.phys.Vec3;
 import net.skds.lib2.shapes.FastAABBTree;
+import net.skds.physex.blockphysics.collision.BPCollisionTree;
 import net.skds.physex.blockphysics.entity.BPFallingBlock;
 import net.skds.physex.blockphysics.path.StablePath;
 import net.skds.physex.blockphysics.path.StablePathValue;
-
-import java.util.ArrayList;
 
 public class BlockPhysicsManager {
 
@@ -26,9 +23,7 @@ public class BlockPhysicsManager {
 	private final BlockPhysicsChain chain;
 	private final BlockPos.MutableBlockPos cursor1 = new BlockPos.MutableBlockPos();
 	private final LongArrayList stablePopQueue = new LongArrayList(256);
-
-	private final FastAABBTree<BPFallingBlock> fallingBlockTree = new FastAABBTree<>(64);
-	private final ArrayList<BPFallingBlock> fallingBlockTickQueue = new ArrayList<>(64);
+	private final BPCollisionTree collisionTree = new BPCollisionTree();
 
 	private long lastStablePathPos = -1;
 	private StablePath lastStablePath;
@@ -42,18 +37,29 @@ public class BlockPhysicsManager {
 		return ((BlockPhysicsManagerGetter) world).physEx$getBlockPhysicsManager();
 	}
 
-	public int addFallingBlock(BPFallingBlock fallingBlock) {
-		AABB aabb = fallingBlock.getBroadAABB();
-		return fallingBlockTree.put(aabb.minX, aabb.minY, aabb.minZ, aabb.maxX, aabb.maxY, aabb.maxZ, fallingBlock);
+	public void addFallingBlock(BPFallingBlock fallingBlock) {
+		var aabb = fallingBlock.getBroadAABB();
+		int i = this.collisionTree.tree.put(aabb.minX, aabb.minY, aabb.minZ, aabb.maxX, aabb.maxY, aabb.maxZ, fallingBlock.node);
+		fallingBlock.node.setIndex(i);
+		this.collisionTree.enqueue(fallingBlock.node);
 	}
 
 	public void updateFallingBlock(BPFallingBlock fallingBlock) {
-		AABB aabb = fallingBlock.getBroadAABB();
-		fallingBlockTree.move(fallingBlock.getTreeNode(), aabb.minX, aabb.minY, aabb.minZ, aabb.maxX, aabb.maxY, aabb.maxZ);
+		var aabb = fallingBlock.getBroadAABB();
+		this.collisionTree.tree.move(fallingBlock.node.getIndex(), aabb.minX, aabb.minY, aabb.minZ, aabb.maxX, aabb.maxY, aabb.maxZ);
+		this.collisionTree.enqueue(fallingBlock.node);
 	}
 
-	public void removeFallingBlock(int index) {
-		fallingBlockTree.remove(index);
+	public void removeFallingBlock(BPFallingBlock fallingBlock) {
+		this.collisionTree.remove(fallingBlock.node);
+		fallingBlock.node.setIndex(FastAABBTree.NULL);
+	}
+
+	public void tickAfterEntities() {
+		ProfilerFiller profiler = Profiler.get();
+		profiler.push("falling block tick");
+		collisionTree.tick();
+		profiler.pop();
 	}
 
 	public void markStable(long pos, Direction dir, int distance) {
@@ -121,31 +127,6 @@ public class BlockPhysicsManager {
 		for (Direction dir : BlockPhysicsUtils.DIRECTIONS) {
 			scheduleBlockCheck(cursor1.setWithOffset(pos, dir));
 		}
-	}
-
-	public void tickAfterEntities() {
-		ProfilerFiller profiler = Profiler.get();
-		profiler.push("falling block tick");
-
-		fallingBlockTree.forEach((b, i) -> {
-			fallingBlockTickQueue.add(b);
-			Vec3 v1 = b.getRelV();
-			AABB broadBox = b.getBroadAABB();
-			AABB box1 = b.getBoundingBox();
-			fallingBlockTree.forEachCollision(broadBox.minX, broadBox.minY, broadBox.minZ, broadBox.maxX, broadBox.maxY, broadBox.maxZ, i,
-					(b2, i2) -> {
-						Vec3 v2 = b2.getRelV();
-						var cr = BlockPhysicsUtils.sweptAABB(b2.getBoundingBox(), box1, v2.x - v1.x, v2.y - v1.y, v2.z - v1.z);
-						if (cr != null) {
-							b.setCollision(cr, b2);
-						}
-					}
-			);
-		});
-		fallingBlockTickQueue.forEach(BPFallingBlock::postCollisionTick1);
-		fallingBlockTickQueue.forEach(BPFallingBlock::postCollisionTick2);
-		fallingBlockTickQueue.clear();
-		profiler.pop();
 	}
 
 	public void tickBlocks() {
