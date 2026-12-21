@@ -3,6 +3,7 @@ package net.skds.physex.blockphysics.collision;
 import lombok.Getter;
 import net.skds.physex.blockphysics.BlockPhysicsUtils;
 
+
 public final class BPCollisionPair {
 	public final BPCollisionNode block1;
 	public final BPCollisionNode block2;

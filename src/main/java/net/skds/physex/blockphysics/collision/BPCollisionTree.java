@@ -13,13 +13,12 @@ import net.skds.physex.blockphysics.entity.BPFallingBlock;
 
 import java.util.ArrayDeque;
 import java.util.Comparator;
-import java.util.Objects;
 import java.util.function.ObjIntConsumer;
 
 public final class BPCollisionTree {
 
 	private static final int INITIAL_SIZE = 64;
-	private static final Comparator<BPCollisionPair> COMP = (a, b) -> Double.compare(a.priority(), b.priority());
+	private static final Comparator<BPCollisionPair> COMP = (a, b) -> Double.compare(b.priority(), a.priority());
 
 	private final ObjIntConsumer<BPCollisionNode> collider = this::checkCollision;
 	private final ObjIntConsumer<BPCollisionNode> enqueueInvalidator = (n, i) -> enqueue(n);
@@ -62,19 +61,18 @@ public final class BPCollisionTree {
 		double dtz = t2.z - t1.z;
 		var cr = BlockPhysicsUtils.sweptAABB(b2.getBoundingBox(), b1.getBoundingBox(), dtx, dty, dtz);
 		if (cr != null) {
-			if (cr.depth() == 0) {
+			if (cr.depth() < 1E-7) {
+				Vec3 nVec = cr.normal().getUnitVec3();
 				Vec3 v1 = b1.getDeltaMovement();
 				Vec3 v2 = b2.getDeltaMovement();
 				double dvx = v2.x - v1.x;
 				double dvy = v2.y - v1.y;
 				double dvz = v2.z - v1.z;
-				if (Math.abs(dvx) < 1E-7 && Math.abs(dvy) < 1E-7 && Math.abs(dvz) < 1E-7) return;
-				if (net.skds.lib2.mat.vec3.Vec3.dot(
+				double dot = net.skds.lib2.mat.vec3.Vec3.dot(
 						dvx, dvy, dvz,
-						b1.getX() - b2.getX(),
-						b1.getY() - b2.getY(),
-						b1.getZ() - b2.getZ()
-				) <= 0) return;
+						nVec.x, nVec.y, nVec.z
+				);
+				if (dot <= 1E-7) return;
 			}
 
 			BPCollisionPair cp = new BPCollisionPair(n1, n2, cr);
@@ -97,7 +95,7 @@ public final class BPCollisionTree {
 		BlockPhysicsUtils.CollisionResult cr = cp.collision;
 
 		double t = cr.tHit();
-		Direction normal = Objects.requireNonNullElse(cr.normal(), Direction.UP);
+		Direction normal = cr.normal();
 
 		Vec3 v = fb1.getDeltaMovement().subtract(fb2.getDeltaMovement());
 		double mov1 = n1.getEffectiveMovability(v.reverse());
@@ -107,13 +105,14 @@ public final class BPCollisionTree {
 			return;
 		}
 		boolean stuck = t == 0 && cr.depth() > 0;
+		Vec3 nVec = normal.getUnitVec3();
 		if (stuck) {
-			fb1.doMove(normal.getUnitVec3().scale(-cr.depth() * mov1 / moveSum));
-			fb2.doMove(normal.getUnitVec3().scale(cr.depth() * mov2 / moveSum));
+			double corr = Math.max(0, cr.depth() - 1E-9);
+			fb1.doMove(nVec.scale(-corr * mov1 / moveSum));
+			fb2.doMove(nVec.scale(corr * mov2 / moveSum));
 			//return;
 		}
 		double em = 1 / moveSum;
-		Vec3 nVec = normal.getUnitVec3();
 		double vNorm = nVec.dot(v);
 		double vBounce = vNorm * (getBounce((float) vNorm, fb1, fb2) + 1);
 		double iNorm = vBounce * em;
@@ -124,11 +123,11 @@ public final class BPCollisionTree {
 			iTotal = nVec.scale(iNorm);
 		} else {
 			double iTan = vTan * em;
-			double frictionThreshold = getFriction(fb1, fb2) * iNorm;
-			iTan = FastMath.clamp(-iTan, -frictionThreshold, frictionThreshold);
+			double frictionThreshold = getFriction(fb1, fb2) * Math.abs(iNorm);
+			iTan = FastMath.clamp(iTan, 0, frictionThreshold);
 			iTotal = tan.scale(iTan / vTan).add(nVec.scale(iNorm));
 		}
-		t *= (1 - 1E-7);
+		//t *= (1 - 1E-7);
 		//if (stuck) {
 		//	System.out.println("==================== " + cr.depth());
 		//	System.out.println(iTotal);
@@ -206,7 +205,11 @@ public final class BPCollisionTree {
 				}
 			}
 			while (!collisions.isEmpty()) {
-				resolveCollision(collisions.dequeue());
+				var c = collisions.dequeue();
+				//if (iterations == 9000) {
+				//	System.out.println(c.collision);
+				//}
+				resolveCollision(c);
 			}
 		}
 		if (iterations > 10) {

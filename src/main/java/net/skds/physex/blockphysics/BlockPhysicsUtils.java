@@ -443,7 +443,7 @@ public class BlockPhysicsUtils {
 		double yInvEntry = dy > 0 ? b2.minY - b1.maxY : b2.maxY - b1.minY;
 		double yInvExit = dy > 0 ? b2.maxY - b1.minY : b2.minY - b1.maxY;
 		double zInvEntry = dz > 0 ? b2.minZ - b1.maxZ : b2.maxZ - b1.minZ;
-		double zInvExit = dx > 0 ? b2.maxZ - b1.minZ : b2.minZ - b1.maxZ;
+		double zInvExit = dz > 0 ? b2.maxZ - b1.minZ : b2.minZ - b1.maxZ;
 
 		double xEntry = (Math.abs(dx) < EPSILON) ? Double.NEGATIVE_INFINITY : xInvEntry / dx;
 		double xExit = (Math.abs(dx) < EPSILON) ? Double.POSITIVE_INFINITY : xInvExit / dx;
@@ -465,7 +465,9 @@ public class BlockPhysicsUtils {
 			double overlapX = Math.min(b1.maxX, b2.maxX) - Math.max(b1.minX, b2.minX);
 			double overlapY = Math.min(b1.maxY, b2.maxY) - Math.max(b1.minY, b2.minY);
 			double overlapZ = Math.min(b1.maxZ, b2.maxZ) - Math.max(b1.minZ, b2.minZ);
-
+			if (overlapX <= 0.0 || overlapY <= 0.0 || overlapZ <= 0.0) {
+				return null;
+			}
 			if (overlapX < overlapY && overlapX < overlapZ) {
 				depth = overlapX;
 				normal = DIRECTIONS_X[FastMath.sign(dx) + 1];
@@ -487,9 +489,22 @@ public class BlockPhysicsUtils {
 			}
 			depth = 0.0;
 		}
+		if (normal == null) {
+			// assume boxes are equal size
+			dx = b1.minX - b2.minX;
+			dy = b1.minY - b2.minY;
+			dz = b1.minZ - b2.minZ;
+			double ax = Math.abs(dx), ay = Math.abs(dy), az = Math.abs(dz);
+			if (ax >= ay && ax >= az) {
+				normal = dx >= 0 ? Direction.EAST : Direction.WEST;
+			} else if (ay >= az) {
+				normal = dy >= 0 ? Direction.UP : Direction.DOWN;
+			} else {
+				normal = dz >= 0 ? Direction.SOUTH : Direction.NORTH;
+			}
+		}
 		return new CollisionResult(entryTime, normal, depth);
 	}
-
 
 	private static CollisionResult sweptAABB(
 			double startX, double startY, double startZ,

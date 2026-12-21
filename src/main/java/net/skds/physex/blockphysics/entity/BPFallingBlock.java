@@ -267,11 +267,11 @@ public class BPFallingBlock extends Entity implements BlockPhysicsUtils.WorldCol
 	}
 
 	public float getBounce(float vNorm) {
-		return vNorm > 0.01F ? 0.15F : 0;
+		return vNorm > 0.1F ? 0.15F : 0;
 	}
 
 	public float getFriction() {
-		return 0.8F;
+		return 0.25F;
 	}
 
 	@Override
