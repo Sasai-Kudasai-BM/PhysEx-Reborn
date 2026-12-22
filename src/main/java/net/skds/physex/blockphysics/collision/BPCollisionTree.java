@@ -2,6 +2,7 @@ package net.skds.physex.blockphysics.collision;
 
 import it.unimi.dsi.fastutil.ints.IntArrayList;
 import it.unimi.dsi.fastutil.ints.IntOpenHashSet;
+import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import it.unimi.dsi.fastutil.objects.ObjectHeapPriorityQueue;
 import net.minecraft.core.Direction;
 import net.minecraft.world.phys.AABB;
@@ -21,11 +22,16 @@ public final class BPCollisionTree {
 	private static final Comparator<BPCollisionPair> COMP = (a, b) -> Double.compare(b.priority(), a.priority());
 
 	private final ObjIntConsumer<BPCollisionNode> collider = this::checkCollision;
-	private final ObjIntConsumer<BPCollisionNode> enqueueInvalidator = (n, i) -> enqueue(n);
+	private final ObjIntConsumer<BPCollisionNode> enqueueInvalidator = (n, i) -> {
+		n.setBlockCollisionValid(false);
+		enqueue(n);
+	};
 	private final ObjIntConsumer<BPCollisionPair> invalidator = this::invalidateCollision;
 
 	public final FastAABBTree<BPCollisionNode> tree = new FastAABBTree<>(INITIAL_SIZE);
+	private final LongOpenHashSet checkedPairs = new LongOpenHashSet(INITIAL_SIZE, .5f);
 	private final IntOpenHashSet dirtySet = new IntOpenHashSet(INITIAL_SIZE);
+	private final ArrayDeque<BPCollisionNode> dirtyBCQueue = new ArrayDeque<>(INITIAL_SIZE);
 	private final ArrayDeque<BPCollisionNode> dirtyQueue = new ArrayDeque<>(INITIAL_SIZE);
 	private final FastAABBTree<BPCollisionPair> collisionTree = new FastAABBTree<>(INITIAL_SIZE * 2);
 	private final IntArrayList collisionsToRemove = new IntArrayList(INITIAL_SIZE);
@@ -36,21 +42,24 @@ public final class BPCollisionTree {
 	public void enqueue(BPCollisionNode node) {
 		if (dirtySet.add(node.getIndex())) {
 			dirtyQueue.addLast(node);
-			node.setDirty(true);
 		}
 	}
 
 	public void remove(BPCollisionNode node) {
 		dirtySet.remove(node.getIndex());
 		tree.remove(node.getIndex());
+		//System.out.println("removed " + node.getIndex());
 	}
 
 	private void checkCollision(BPCollisionNode n2, int index) {
 		BPCollisionNode n1 = this.currentNode;
 		int targIndex = n1.getIndex();
-		if (n2.isDirty()) {
-			if (n1 == n2) return;
-		} else if (targIndex >= index) return;
+		if (targIndex == index) return;
+		long a = targIndex & 0xFFFFFFFFL;
+		long b = index & 0xFFFFFFFFL;
+		long pairKey = ((a + b) << 32) | (a ^ b);
+		if (!checkedPairs.add(pairKey)) return;
+
 		BPFallingBlock b1 = n1.fallingBlock;
 		BPFallingBlock b2 = n2.fallingBlock;
 
@@ -65,11 +74,8 @@ public final class BPCollisionTree {
 				Vec3 nVec = cr.normal().getUnitVec3();
 				Vec3 v1 = b1.getDeltaMovement();
 				Vec3 v2 = b2.getDeltaMovement();
-				double dvx = v2.x - v1.x;
-				double dvy = v2.y - v1.y;
-				double dvz = v2.z - v1.z;
 				double dot = net.skds.lib2.mat.vec3.Vec3.dot(
-						dvx, dvy, dvz,
+						v1.x - v2.x, v1.y - v2.y, v1.z - v2.z,
 						nVec.x, nVec.y, nVec.z
 				);
 				if (dot <= 1E-7) return;
@@ -85,7 +91,6 @@ public final class BPCollisionTree {
 	}
 
 	private void resolveCollision(BPCollisionPair cp) {
-		if (!cp.isValid()) return;
 		BPCollisionNode n1 = cp.block1;
 		BPCollisionNode n2 = cp.block2;
 		BPFallingBlock fb1 = n1.fallingBlock;
@@ -137,8 +142,6 @@ public final class BPCollisionTree {
 
 		n1.addTravel(t);
 		n2.addTravel(t);
-		n1.setBlockCollision(null);
-		n2.setBlockCollision(null);
 
 		if (!stuck) {
 			fb1.doMove(n1.getLimitedTravel().scale(t));
@@ -169,6 +172,20 @@ public final class BPCollisionTree {
 		double maxX = Math.max(Math.max(box1.maxX, box2.maxX), Math.max(box3.maxX, box4.maxX));
 		double maxY = Math.max(Math.max(box1.maxY, box2.maxY), Math.max(box3.maxY, box4.maxY));
 		double maxZ = Math.max(Math.max(box1.maxZ, box2.maxZ), Math.max(box3.maxZ, box4.maxZ));
+		invalidateCollisions(minX, minY, minZ, maxX, maxY, maxZ);
+	}
+
+	private void invalidateCollisions(AABB box1, AABB box2) {
+		double minX = Math.min(box1.minX, box2.minX);
+		double minY = Math.min(box1.minY, box2.minY);
+		double minZ = Math.min(box1.minZ, box2.minZ);
+		double maxX = Math.max(box1.maxX, box2.maxX);
+		double maxY = Math.max(box1.maxY, box2.maxY);
+		double maxZ = Math.max(box1.maxZ, box2.maxZ);
+		invalidateCollisions(minX, minY, minZ, maxX, maxY, maxZ);
+	}
+
+	private void invalidateCollisions(double minX, double minY, double minZ, double maxX, double maxY, double maxZ) {
 		tree.forEachCollision(minX, minY, minZ, maxX, maxY, maxZ, enqueueInvalidator);
 		collisionTree.forEachCollision(minX, minY, minZ, maxX, maxY, maxZ, invalidator);
 		while (!collisionsToRemove.isEmpty()) {
@@ -187,7 +204,7 @@ public final class BPCollisionTree {
 
 	public void tick() {
 		int iterations = 0;
-		boolean outOfLimit = false;
+		boolean outOfLimit;
 		while (!dirtyQueue.isEmpty()) {
 			outOfLimit = iterations >= 1000;
 			if (outOfLimit) {
@@ -195,10 +212,12 @@ public final class BPCollisionTree {
 			}
 			iterations++;
 			collisionTree.clear();
+			checkedPairs.clear();
 			BPCollisionNode node;
 			while ((node = dirtyQueue.pollFirst()) != null) {
-				if (dirtySet.remove(node.getIndex())) {
-					node.setDirty(false);
+				if (dirtySet.remove(node.getIndex()) && node.getTickTravel() < 1) {
+					dirtyBCQueue.add(node);
+					node.setBlockCollisionValid(true);
 					this.currentNode = node;
 					var aabb = node.fallingBlock.getBroadAABB();
 					tree.forEachCollision(aabb.minX, aabb.minY, aabb.minZ, aabb.maxX, aabb.maxY, aabb.maxZ, collider);
@@ -206,28 +225,37 @@ public final class BPCollisionTree {
 			}
 			while (!collisions.isEmpty()) {
 				var c = collisions.dequeue();
-				//if (iterations == 9000) {
-				//	System.out.println(c.collision);
-				//}
-				resolveCollision(c);
+				if (c.isValid()) resolveCollision(c);
+			}
+			while ((node = dirtyBCQueue.pollFirst()) != null) {
+				var fb = node.fallingBlock;
+				var cr = node.getBlockCollision();
+				if (cr != null && node.isBlockCollisionValid()) {
+					AABB oldBox = fb.getBroadAABB();
+					fb.collideBlock(cr, fb.getDeltaMovement(), node.getLimitedTravel());
+					node.addTravel(cr.tHit());
+					node.setBlockCollision(null);
+					node.setBlockCollisionValid(false);
+					fb.updateTravelLimit();
+					enqueue(node);
+					invalidateCollisions(oldBox, fb.getBroadAABB());
+				}
 			}
 		}
 		if (iterations > 10) {
 			System.out.println(iterations);
 		}
-		if (!outOfLimit) {
-			tree.forEach((n, i) -> {
-				var fb = n.fallingBlock;
-				var cr = n.getBlockCollision();
-				if (cr != null) {
-					fb.collideBlock(cr, fb.getDeltaMovement(), n.getLimitedTravel());
-					n.addTravel(cr.tHit());
-				} else {
-					fb.doMove(n.getLimitedTravel());
-					n.addTravel(1);
-				}
-			});
-		}
+		tree.forEach((n, i) -> {
+			var fb = n.fallingBlock;
+			var cr = n.getBlockCollision();
+			if (cr != null) {
+				fb.collideBlock(cr, fb.getDeltaMovement(), n.getLimitedTravel());
+				n.addTravel(cr.tHit());
+			} else {
+				fb.doMove(n.getLimitedTravel());
+				n.addTravel(1);
+			}
+		});
 	}
 
 }

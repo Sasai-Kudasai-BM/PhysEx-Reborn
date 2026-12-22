@@ -76,6 +76,8 @@ public class BPFallingBlock extends Entity implements BlockPhysicsUtils.WorldCol
 	private Vec3 relV = Vec3.ZERO;
 	@Getter
 	private AABB broadAABB;
+	@Getter
+	private boolean placeConditionMet = false;
 
 	public final BPCollisionNode node;
 
@@ -128,6 +130,7 @@ public class BPFallingBlock extends Entity implements BlockPhysicsUtils.WorldCol
 			moveTick();
 			//System.out.println("=========");
 
+			if (isRemoved()) return;
 			BlockPhysicsManager physicsManager = BlockPhysicsManager.get((ServerLevel) level());
 			if (this.node.getIndex() == FastAABBTree.NULL) {
 				physicsManager.addFallingBlock(this);
@@ -153,6 +156,12 @@ public class BPFallingBlock extends Entity implements BlockPhysicsUtils.WorldCol
 	}
 
 	private void moveTick() {
+		Vec3 v = getDeltaMovement();
+		if (placeConditionMet && v.lengthSqr() < 0.05 && v.y <= 0) {
+			place();
+			if (isRemoved()) return;
+		}
+		placeConditionMet = false;
 		this.applyGravity();
 		//this.lastTravel = 0;
 		node.resetTravel();
@@ -161,6 +170,12 @@ public class BPFallingBlock extends Entity implements BlockPhysicsUtils.WorldCol
 
 	public void updateTravelLimit() {
 		Vec3 move = this.relV;
+		if (move.lengthSqr() < 1E-12) {
+			this.node.setLimitedTravel(Vec3.ZERO);
+			this.broadAABB = BlockPhysicsUtils.getBroadAABB(getX(), getY(), getZ(), Vec3.ZERO);
+			this.node.setBlockCollision(null);
+			return;
+		}
 		double tt = this.node.getTickTravel();
 		double budget = 1 - tt;
 		var cr = BlockPhysicsUtils.traverseAABB(getX(), getY() + .5, getZ(),
@@ -168,53 +183,45 @@ public class BPFallingBlock extends Entity implements BlockPhysicsUtils.WorldCol
 				.5,
 				this
 		);
-		this.node.setBlockCollision(cr);
 		double limit = budget;
 		if (cr != null) {
 			limit = budget * cr.tHit();
 		}
+		this.node.setBlockCollision(cr);
 		this.broadAABB = BlockPhysicsUtils.getBroadAABB(getX(), getY(), getZ(), this.node.setTravelLimit(move, limit));
 	}
 
 	public void collideBlock(BlockPhysicsUtils.CollisionResult cr, Vec3 v, Vec3 move) {
 
 		Direction norm = cr.normal();
-		if (norm == null) {
-			norm = Direction.UP;
-		}
-
-		if (cr.tHit() == 0 && cr.depth() > 0) {
-			setPos(
-					Math.round(getX()) - .5,
-					Math.round(getY()),
-					Math.round(getZ()) - .5
-			);
+		boolean stuck = cr.tHit() == 0 && cr.depth() > 0;
+		Vec3 nVec = norm.getUnitVec3();
+		if (stuck) {
+			double corr = Math.max(0, cr.depth() - 1E-9);
+			doMove(nVec.scale(corr));
 			//return;
 		}
 
-		if (norm == Direction.UP && v.lengthSqr() < 0.05 && v.y < 0) {
-			place();
-			if (isRemoved()) return;
-		}
-
-		Vec3 nVec = norm.getUnitVec3();
+		placeConditionMet = norm == Direction.UP && v.lengthSqr() < 0.05 && v.y < 0;
 
 		double vNorm = -nVec.dot(v);
 		double vBounce = vNorm * (getBounce((float) vNorm) + 1);
 		Vec3 tan = v.add(nVec.scale(vNorm));
 		double vTan = tan.length();
-		double vNormFriction = vNorm;
-		if (norm == Direction.UP && vNorm < 0.1) {
-			vNormFriction += getGravity() * 10;
+		if (vTan > 1E-7) {
+			double dvFriction = Math.min(vTan, vNorm * getFriction());
+			Vec3 v2 = tan.scale(-dvFriction / vTan).add(nVec.scale(vBounce));
+			addDeltaMovement(v2);
+		} else {
+			addDeltaMovement(nVec.scale(vBounce));
 		}
-		double dvFriction = Math.min(vTan, vNormFriction * getFriction());
-		Vec3 v2 = tan.scale(-dvFriction).add(nVec.scale(vBounce));
-		addDeltaMovement(v2);
 		if (vNorm > 0.5) {
 			SoundType sound = blockState.getSoundType();
 			level().playSound(null, this, sound.getFallSound(), SoundSource.MASTER, sound.volume * Math.min(2, (float) vNorm), sound.pitch);
 		}
-		doMove(move.scale(cr.tHit()));
+		if (!stuck) {
+			doMove(move.scale(cr.tHit()));
+		}
 		//this.lastTravel += (1 - this.lastTravel) * cr.tHit();
 	}
 
@@ -225,9 +232,9 @@ public class BPFallingBlock extends Entity implements BlockPhysicsUtils.WorldCol
 				FastMath.floor(getZ())
 		);
 		BlockState oldState = level().getBlockState(bp);
-		if (oldState.isAir() && false) {
-			level().setBlockAndUpdate(bp, blockState);
+		if (oldState.isAir()) {
 			discard();
+			level().setBlockAndUpdate(bp, blockState);
 		}
 	}
 

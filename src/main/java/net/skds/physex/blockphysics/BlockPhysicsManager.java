@@ -40,6 +40,7 @@ public class BlockPhysicsManager {
 	public void addFallingBlock(BPFallingBlock fallingBlock) {
 		var aabb = fallingBlock.getBroadAABB();
 		int i = this.collisionTree.tree.put(aabb.minX, aabb.minY, aabb.minZ, aabb.maxX, aabb.maxY, aabb.maxZ, fallingBlock.node);
+		//System.out.println("put " + i);
 		fallingBlock.node.setIndex(i);
 		this.collisionTree.enqueue(fallingBlock.node);
 	}
@@ -47,6 +48,7 @@ public class BlockPhysicsManager {
 	public void updateFallingBlock(BPFallingBlock fallingBlock) {
 		var aabb = fallingBlock.getBroadAABB();
 		this.collisionTree.tree.move(fallingBlock.node.getIndex(), aabb.minX, aabb.minY, aabb.minZ, aabb.maxX, aabb.maxY, aabb.maxZ);
+		//System.out.println("move " + fallingBlock.node.getIndex());
 		this.collisionTree.enqueue(fallingBlock.node);
 	}
 

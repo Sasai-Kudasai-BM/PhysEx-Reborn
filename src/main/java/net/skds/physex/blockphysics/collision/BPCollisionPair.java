@@ -23,5 +23,7 @@ public final class BPCollisionPair {
 
 	public void invalidate() {
 		this.valid = false;
+		this.block1.setBlockCollisionValid(false);
+		this.block2.setBlockCollisionValid(false);
 	}
 }

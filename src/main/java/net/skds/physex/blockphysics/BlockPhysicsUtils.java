@@ -461,6 +461,10 @@ public class BlockPhysicsUtils {
 		Direction normal;
 		double depth;
 
+		// assume boxes are equal size
+		dx = b2.minX - b1.minX;
+		dy = b2.minY - b1.minY;
+		dz = b2.minZ - b1.minZ;
 		if (entryTime < 0.0) {
 			double overlapX = Math.min(b1.maxX, b2.maxX) - Math.max(b1.minX, b2.minX);
 			double overlapY = Math.min(b1.maxY, b2.maxY) - Math.max(b1.minY, b2.minY);
@@ -490,18 +494,7 @@ public class BlockPhysicsUtils {
 			depth = 0.0;
 		}
 		if (normal == null) {
-			// assume boxes are equal size
-			dx = b1.minX - b2.minX;
-			dy = b1.minY - b2.minY;
-			dz = b1.minZ - b2.minZ;
-			double ax = Math.abs(dx), ay = Math.abs(dy), az = Math.abs(dz);
-			if (ax >= ay && ax >= az) {
-				normal = dx >= 0 ? Direction.EAST : Direction.WEST;
-			} else if (ay >= az) {
-				normal = dy >= 0 ? Direction.UP : Direction.DOWN;
-			} else {
-				normal = dz >= 0 ? Direction.SOUTH : Direction.NORTH;
-			}
+			return null;
 		}
 		return new CollisionResult(entryTime, normal, depth);
 	}
@@ -549,6 +542,9 @@ public class BlockPhysicsUtils {
 			double overlapX = Math.min(movingMaxX, boxMaxX) - Math.max(movingMinX, voxelX);
 			double overlapY = Math.min(movingMaxY, boxMaxY) - Math.max(movingMinY, voxelY);
 			double overlapZ = Math.min(movingMaxZ, boxMaxZ) - Math.max(movingMinZ, voxelZ);
+			if (overlapX <= 0.0 || overlapY <= 0.0 || overlapZ <= 0.0) {
+				return null;
+			}
 			if (overlapX < overlapY && overlapX < overlapZ) {
 				depth = overlapX;
 				normal = DIRECTIONS_X[FastMath.sign(dx) + 1];
@@ -569,6 +565,9 @@ public class BlockPhysicsUtils {
 				normal = DIRECTIONS_Z[FastMath.sign(dz) + 1];
 			}
 			depth = 0.0;
+		}
+		if (normal == null) {
+			return null;
 		}
 		return new CollisionResult(entryTime, normal, depth);
 	}

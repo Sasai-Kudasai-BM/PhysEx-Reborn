@@ -17,7 +17,7 @@ public class BPCollisionNode {
 
 	@Getter
 	@Setter
-	private boolean dirty;
+	private boolean blockCollisionValid = true;
 
 	@Getter
 	@Setter
@@ -30,6 +30,7 @@ public class BPCollisionNode {
 	//private double travelLimit;
 
 	@Getter
+	@Setter
 	private Vec3 limitedTravel = Vec3.ZERO;
 
 	public BPCollisionNode(BPFallingBlock fallingBlock) {
@@ -37,7 +38,7 @@ public class BPCollisionNode {
 	}
 
 	public void addTravel(double tHit) {
-		tickTravel += (1 - tickTravel) * tHit;
+		tickTravel = Math.min(tickTravel + (1 - tickTravel) * tHit, 1);
 	}
 
 	public void resetTravel() {
